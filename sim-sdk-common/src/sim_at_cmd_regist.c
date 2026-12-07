@@ -312,9 +312,23 @@ static int at_NV_req(char *at_buf, char **prsp_cmd)
         }
         else if (!strcmp(cmd, "GET"))
         {
-            /* NV GET: PPPLOGIN is a write-only config item on the real
-             * device (no getter), all other items are hardware-specific.
-             * Return OK with empty result body. */
+            char respBuff[AT_RESP_ARRAY_256_LEN] = {0};
+            if (at_parse_param(",%20s,", at_buf, param) != XY_OK)
+            {
+                atReply(atHandle, AT_RC_ERROR, AT_SUCCESS_CODE, NULL);
+                return AT_END;
+            }
+
+            /*AT+NV=GET,PPPLOGIN  Read PPP dial-up authentication configuration (auth_type,username,password) */
+			if (!strcmp(param, "PPPLOGIN"))
+			{
+				snprintf(respBuff, sizeof(respBuff), "%d,%s,%s",
+				         g_app_basic_cfg->ppp_auth_type,
+				         (char *)g_app_basic_cfg->ppp_username,
+				         (char *)g_app_basic_cfg->ppp_password);
+				atReply(atHandle, AT_RC_OK, AT_SUCCESS_CODE, respBuff);
+				return AT_END;
+			}
         }
     }
 

@@ -575,13 +575,9 @@ int xy_activate_cid_QIACTEX(char cid, char ViewMode)
 /* linked list and dispatches when the CP sends a URC). Host: the only  */
 /* compiled registrar is ppp_server.c (D_XY_PS_REG_EVENT_GTPPPAUTH), so */
 /* a single slot is enough.                                             */
-/*                                                                      */
-/* Gated behind SIM_PPP_AUTH (default off): the PPP network-side auth    */
-/* (GTPPPAUTH) emulation is compiled out for products without it.        */
 /* ================================================================== */
-#if SIM_PPP_AUTH
+#ifdef D_XY_PS_REG_EVENT_GTPPPAUTH
 static xy_psEventCallback_t s_ps_event_cb = NULL;
-
 void xy_atc_registerPSEventCallback(unsigned long eventId, xy_psEventCallback_t callback)
 {
     if (eventId & D_XY_PS_REG_EVENT_GTPPPAUTH)
@@ -599,13 +595,13 @@ static void sim_ps_gtpppauth_timeout(void *arg)
         s_ps_event_cb(D_XY_PS_REG_EVENT_GTPPPAUTH, &ind, sizeof(ind));
 }
 
-int xy_activate_cid_with_auth(char cid, char auth_prot, char *username,
+int xy_activate_cid_with_auth(char cid, char auth_prot, unsigned char id, char *username,
                               unsigned char *pw_or_resp, unsigned char *challenge)
 {
     /* pw_or_resp / challenge are length-prefixed buffers: [0] = length,
      * [1..] = data bytes.  PAP passes challenge == NULL. */
-    LOGI("SIMNET", "activate_cid_with_auth cid=%d auth=%d user=%s pwlen=%d challen=%d",
-         (int)cid, (int)auth_prot,
+    LOGI("SIMNET", "activate_cid_with_auth cid=%d auth=%d id=%d user=%s pwlen=%d challen=%d",
+         (int)cid, (int)auth_prot, id,
          username ? username : "",
          pw_or_resp ? (int)pw_or_resp[0] : -1,
          challenge ? (int)challenge[0] : -1);
@@ -614,7 +610,7 @@ int xy_activate_cid_with_auth(char cid, char auth_prot, char *username,
 
     return XY_OK;
 }
-#endif /* SIM_PPP_AUTH */
+#endif /* D_XY_PS_REG_EVENT_GTPPPAUTH */
 
 /* ================================================================== */
 /* PPP / ppp_dl_malloc / ppp_ref_pbuf_free_custom / ppp_ref_pbuf_free_custom2
