@@ -33,11 +33,23 @@ static void xy4101_free(void *ptr)
 static void xy4101_inject(const void *data, uint16_t len)
 {
     Ps_Ipdata_Info_T ipinfo;
+    const uint8_t *ip = (const uint8_t *)data;
+    uint8_t cid = 1;
+
+    /* Downlink IP packet: destination = the PDP netif address 10.0.0.(1+cid),
+     * so the target CID is the last octet minus one (10.0.0.2 -> cid 1,
+     * 10.0.0.3 -> cid 2, ...). Fall back to cid 1 for anything outside the
+     * 10.0.0.2..10.0.0.9 range (gateway, broadcasts, etc.). */
+    if (ip != NULL && len >= 20) {
+        unsigned last = ip[19];
+        if (last >= 2 && last <= 9)
+            cid = (uint8_t)(last - 1);
+    }
 
     memset(&ipinfo, 0, sizeof(ipinfo));
     ipinfo.ip_pkt.data     = (uint32_t)(uintptr_t)data;
     ipinfo.ip_pkt.data_len = len;
-    ipinfo.ip_pkt.cid      = 1;
+    ipinfo.ip_pkt.cid      = cid;
     ipinfo.ip_pkt.direct   = 0;
     icc_data_channel_write(ICC_DATA_IP, &ipinfo, sizeof(ipinfo));
 }

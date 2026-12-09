@@ -73,16 +73,16 @@ extern bool xy_dns_set2(uint8_t cid, ip_addr_t *dns_addr, int index);
 #define SIM_APN_DEFAULT "CMNET"
 
 /* Fake CP state machine (minimal: "registered" at boot, CGATT switchable,
- * single PDP context) */
+ * per-CID PDP contexts (CID_MIN_VAL..CID_MAX_VAL)) */
 typedef struct {
-    bool    attached;   /* CGATT state */
-    bool    act;        /* CID 1 activated (wan_eth_activate + main_proxy already called) */
-    uint8_t cid;        /* current default CID */
-    char    apn[32];    /* APN recorded by CGDCONT */
-    int     cfun;       /* 0=minimum functionality (RF off, no network), 1=full */
+    bool    attached;                       /* CGATT state */
+    bool    act[CID_MAX_VAL + 1];           /* per-CID activation state */
+    uint8_t cid;                            /* current default CID */
+    char    apn[32];                        /* APN recorded by CGDCONT */
+    int     cfun;                           /* 0=minimum functionality (RF off, no network), 1=full */
 } sim_vps_net_t;
 
-static sim_vps_net_t s_net = { true, false, 1, SIM_APN_DEFAULT, 1 };
+static sim_vps_net_t s_net = { true, { false }, 1, SIM_APN_DEFAULT, 1 };
 
 /* ------------------------------------------------------------------ */
 /* Reply helper: real-device format "\r\n<info body>\r\n\r\nOK\r\n",   */
@@ -104,13 +104,13 @@ static void vpsnet_reply(int ttyFd, const char *fmt, ...)
     SendAtInd2User(buf, (unsigned int)n, ttyFd, 0);
 }
 
-/* IPv4 address string of the currently active CID (0.0.0.0 while main_proxy's
+/* IPv4 address string of the given CID (0.0.0.0 while main_proxy's
  * wan_eth_activate has not completed) */
-static const char *sim_pdp_ip_str(char *buf, size_t size)
+static const char *sim_pdp_ip_str(uint8_t cid, char *buf, size_t size)
 {
     struct netif *netif = NULL;
 
-    netifapi_netif_find(s_net.cid, &netif);
+    netifapi_netif_find(cid, &netif);
     if (netif == NULL || ip4_addr_isany(netif_ip4_addr(netif)))
         return "0.0.0.0";
 
@@ -140,7 +140,7 @@ static void sim_pdp_activate(uint8_t cid)
     DataCall_Info_T info;
     ip_addr_t dns1;
 
-    if (s_net.act && s_net.cid == cid) {
+    if (s_net.act[cid]) {
         LOGI("VPSNET", "PDP cid=%u already active", (unsigned)cid);
         return;
     }
@@ -160,7 +160,8 @@ static void sim_pdp_activate(uint8_t cid)
     /* wan_eth_activate and complete the lwIP netif configuration.     */
     /*                                                                */
     /* In the host simulation, the PS-simulated "CP core" directly     */
-    /* assigns the fixed address 10.0.0.2 (mimicking P-GW allocation). */
+    /* assigns 10.0.0.(1+cid) (cid 1 -> 10.0.0.2, cid 2 -> 10.0.0.3,   */
+    /* mimicking P-GW allocation).                                     */
     /* The subsequent path (send_msg_2_proxy -> main_proxy ->          */
     /* wan_eth_activate) is no different from the real device.         */
     /* --------------------------------------------------------------- */
@@ -172,9 +173,9 @@ static void sim_pdp_activate(uint8_t cid)
     info.curSetPsIpType = D_PDP_TYPE_IPV4;
     info.ipv4_mtu       = 1500;
 
-    /* IP = 10.0.0.2 (assigned by the PS simulation, mimicking the address the
-     * CP core obtains from core-network signaling) */
-    IP_ADDR4(&info.ipv4_info.ip, 10, 0, 0, 2);
+    /* IP = 10.0.0.(1+cid) (assigned by the PS simulation, mimicking the
+     * address the CP core obtains from core-network signaling) */
+    IP_ADDR4(&info.ipv4_info.ip, 10, 0, 0, 1 + cid);
     /* DNS = host DNS (probed by sim_proxy, falls back to public DNS on failure) */
     {
         uint32_t d0 = sim_proxy_dns_ip4(0);
@@ -214,7 +215,7 @@ static void sim_pdp_activate(uint8_t cid)
      * function's stack variables can be released safely. */
     send_msg_2_proxy(PROXY_MSG_PS_PDP_ACT, &info, sizeof(info), osWaitForever, true);
 
-    s_net.act = true;
+    s_net.act[cid] = true;
     s_net.cid = cid;
 }
 
@@ -228,8 +229,7 @@ static void sim_pdp_deactivate(uint8_t cid)
      * same pattern as at_usb_netdev_ctl_async in the SDK. */
     send_msg_2_proxy(PROXY_MSG_PS_PDP_DEACT, (void *)(uintptr_t)cid, 0, osWaitForever, false);
 
-    if (s_net.cid == cid)
-        s_net.act = false;
+    s_net.act[cid] = false;
 }
 
 /* ------------------------------------------------------------------ */
@@ -251,7 +251,7 @@ int sim_vps_net_auto_activate(void)
     }
 
     sim_pdp_activate(s_net.cid);
-    return s_net.act ? 0 : -1;
+    return s_net.act[s_net.cid] ? 0 : -1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -278,7 +278,25 @@ int sim_vps_activate_cid(uint8_t cid)
     }
 
     sim_pdp_activate(cid);
-    return s_net.act ? 0 : -1;
+    return s_net.act[cid] ? 0 : -1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Deactivation entry for AP-side application calls (routing target of */
+/* the xy_deactivate_cid stub, see sim_net_shims.c). Same              */
+/* implementation as CGACT=0/QIDEACTEX; idempotent, always succeeds    */
+/* for a valid cid (the fake CP has no precondition on deactivation).  */
+/* ------------------------------------------------------------------ */
+
+int sim_vps_deactivate_cid(uint8_t cid)
+{
+    if (cid < CID_MIN_VAL || cid > CID_MAX_VAL) {
+        LOGW("VPSNET", "deactivate cid=%u refused: out of range", (unsigned)cid);
+        return -1;
+    }
+
+    sim_pdp_deactivate(cid);
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -326,8 +344,11 @@ int sim_vps_net_handle(const char *cmd, int ttyFd)
         int val = 0;
         sscanf(cmd + 8, "%d", &val);
         if (val == 0) {
-            if (s_net.act)
-                sim_pdp_deactivate(s_net.cid);
+            unsigned c;
+            for (c = CID_MIN_VAL; c <= CID_MAX_VAL; c++) {
+                if (s_net.act[c])
+                    sim_pdp_deactivate((uint8_t)c);
+            }
             s_net.attached = false;
             s_net.cfun = 0;
             vpsnet_reply(ttyFd, "\r\nOK\r\n");
@@ -403,7 +424,7 @@ int sim_vps_net_handle(const char *cmd, int ttyFd)
     /* ---- PDP activate/deactivate (triggers real data-plane setup) ---- */
     if (strcmp(cmd, "AT+CGACT?") == 0) {
         vpsnet_reply(ttyFd, "\r\n+CGACT: %u,%d\r\n\r\nOK\r\n",
-                     (unsigned)s_net.cid, s_net.act ? 1 : 0);
+                     (unsigned)s_net.cid, s_net.act[s_net.cid] ? 1 : 0);
         goto handled;
     }
     if (strncmp(cmd, "AT+CGACT=", 9) == 0) {
@@ -432,13 +453,22 @@ int sim_vps_net_handle(const char *cmd, int ttyFd)
 
     /* ---- Address query ---- */
     if (strcmp(cmd, "AT+CGPADDR") == 0 || strncmp(cmd, "AT+CGPADDR=", 11) == 0) {
-        const char *addr = s_net.act ? sim_pdp_ip_str(ipbuf, sizeof(ipbuf)) : "0.0.0.0";
-        vpsnet_reply(ttyFd, "\r\n+CGPADDR: %u,%s\r\n\r\nOK\r\n",
-                     (unsigned)s_net.cid, addr);
+        unsigned qcid = s_net.cid;
+        if (strncmp(cmd, "AT+CGPADDR=", 11) == 0)
+            sscanf(cmd + 11, "%u", &qcid);
+        if (qcid < CID_MIN_VAL || qcid > CID_MAX_VAL)
+            qcid = s_net.cid;
+        const char *addr = s_net.act[qcid] ? sim_pdp_ip_str((uint8_t)qcid, ipbuf, sizeof(ipbuf)) : "0.0.0.0";
+        vpsnet_reply(ttyFd, "\r\n+CGPADDR: %u,%s\r\n\r\nOK\r\n", qcid, addr);
         goto handled;
     }
     if (strcmp(cmd, "AT+CGCONTRDP?") == 0 || strncmp(cmd, "AT+CGCONTRDP=", 13) == 0) {
-        if (!s_net.act) {
+        unsigned qcid = s_net.cid;
+        if (strncmp(cmd, "AT+CGCONTRDP=", 13) == 0)
+            sscanf(cmd + 13, "%u", &qcid);
+        if (qcid < CID_MIN_VAL || qcid > CID_MAX_VAL)
+            qcid = s_net.cid;
+        if (!s_net.act[qcid]) {
             vpsnet_reply(ttyFd, "\r\n+CME ERROR: operation not allowed\r\n");
         } else {
             char dns1buf[20], dns2buf[20];
@@ -449,8 +479,8 @@ int sim_vps_net_handle(const char *cmd, int ttyFd)
             vpsnet_reply(ttyFd,
                          "\r\n+CGCONTRDP: %u,,\"%s\",\"%s\",\"" SIM_PROXY_MASK_STR
                          "\",\"" SIM_PROXY_GW_STR "\",\"%s\",\"%s\"\r\n\r\nOK\r\n",
-                         (unsigned)s_net.cid, s_net.apn,
-                         sim_pdp_ip_str(ipbuf, sizeof(ipbuf)),
+                         qcid, s_net.apn,
+                         sim_pdp_ip_str((uint8_t)qcid, ipbuf, sizeof(ipbuf)),
                          sim_pdp_dns_str(0, dns1buf, sizeof(dns1buf)),
                          sim_pdp_dns_str(1, dns2buf, sizeof(dns2buf)));
         }

@@ -570,6 +570,23 @@ int xy_activate_cid_QIACTEX(char cid, char ViewMode)
 }
 
 /* ================================================================== */
+/* PDP deactivation request (real device:                              */
+/* LtePs/atc_ps_cmd/src/xy_ps_api.c, asynchronously sends AT+QIDEACTEX */
+/* to the CP core).                                                    */
+/* Host: routes to the fake CP's sim_vps_deactivate_cid (same          */
+/* implementation as AT+CGACT=0, idempotent). Return value convention  */
+/* matches the real device: XY_OK=success / XY_ERR=failure.            */
+/* ================================================================== */
+
+int xy_deactivate_cid(char cid)
+{
+    if (!xy_get_cid_vaild((unsigned char)cid))
+        return XY_ERR;
+
+    return (sim_vps_deactivate_cid((uint8_t)cid) == 0) ? XY_OK : XY_ERR;
+}
+
+/* ================================================================== */
 /* PS event callback registration (real device: LtePs ATC_AP task      */
 /* atc_ps_main.c:294 -> AtcAp_registerPSEventCallback, appends to a     */
 /* linked list and dispatches when the CP sends a URC). Host: the only  */
@@ -587,9 +604,7 @@ void xy_atc_registerPSEventCallback(unsigned long eventId, xy_psEventCallback_t 
 static void sim_ps_gtpppauth_timeout(void *arg)
 {
     ATC_MSG_GTPPPAUTH_IND_STRU ind = { 0 };
-
-    (void)arg;
-    ind.ucResult = 1;   /* 1=SUCCESS, 0=FAIL */
+    ind.ucResult = (uint8_t)(uintptr_t)arg;
 
     if (s_ps_event_cb != NULL)
         s_ps_event_cb(D_XY_PS_REG_EVENT_GTPPPAUTH, &ind, sizeof(ind));
@@ -606,9 +621,13 @@ int xy_activate_cid_with_auth(char cid, char auth_prot, unsigned char id, char *
          pw_or_resp ? (int)pw_or_resp[0] : -1,
          challenge ? (int)challenge[0] : -1);
 
-    tcpip_timeout(1000, sim_ps_gtpppauth_timeout, NULL);
+    if (!xy_get_cid_vaild((unsigned char)cid))
+        return XY_ERR;
 
-    return XY_OK;
+    int result = (sim_vps_activate_cid((uint8_t)cid) == 0) ? 1 : 0;
+    tcpip_timeout(2000, sim_ps_gtpppauth_timeout, (void *)(uintptr_t)result);
+
+    return result ? XY_OK : XY_ERR;
 }
 #endif /* D_XY_PS_REG_EVENT_GTPPPAUTH */
 

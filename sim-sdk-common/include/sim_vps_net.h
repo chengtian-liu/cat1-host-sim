@@ -45,4 +45,17 @@ int sim_vps_net_auto_activate(void);
  */
 int sim_vps_activate_cid(uint8_t cid);
 
+/**
+ * Deactivate the PDP for a given CID (wan_eth_deactivate, idempotent).
+ * AP-side deactivation requests are routed here:
+ *   - the xy_deactivate_cid stub in sim_net_shims.c (real device goes
+ *     through LtePs AT+QIDEACTEX; the host goes straight to the fake CP
+ *     data plane)
+ * Refused only when cid is outside CID_MIN..CID_MAX.
+ *
+ * @param cid  CID_MIN_VAL..CID_MAX_VAL
+ * @return     0 = deactivated; -1 = rejected (out of range)
+ */
+int sim_vps_deactivate_cid(uint8_t cid);
+
 #endif /* __SIM_VPS_NET_H__ */
